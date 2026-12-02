@@ -1,4 +1,4 @@
-// Расширенная автопроверка всех модулей данных, экранов, синхронизации и 6 ИИ-агентов
+// Расширенная автопроверка всех модулей данных, экранов, синхронизации, резервных копий и 6 ИИ-агентов
 
 import assert from "node:assert/strict";
 import { applyDeliveryNoteToItem, deductStockForSale, findLowStockItems } from "../db/stock_manager.js";
@@ -7,10 +7,12 @@ import { createBusinessOrder, updateOrderState, buildDeliveryRouteSheet } from "
 import { createBusinessTask, setTaskStatus, evaluateShiftTasks } from "../db/tasks_manager.js";
 import { createCounterparty, findCounterparties } from "../db/counterparties_manager.js";
 import { createOutboxItem } from "../db/sync_manager.js";
+import { selectPrunableDeletedRecords, buildLocalBackupSnapshot, validateBackupSnapshot } from "../db/archive_manager.js";
 import { flushOfflineOutbox } from "../../backend/sync_client.js";
 import { parseBusinessCommand } from "./command_parser.js";
 import { approveAgentProposal, rejectAgentProposal } from "./proposal_executor.js";
 import { buildAgentProposal, AGENT_NAMES } from "./agent_router.js";
+import { validateQuarterTransactions } from "../tax_engine/tax_validator.js";
 import { buildFinanceAndTaxScreenState } from "../screens/finance_tax_screen.js";
 import { buildStockScreenState, buildOperationsScreenState, buildAgentsScreenState } from "../screens/operations_stock_agents_screen.js";
 import { getBusinessModeConfig, BUSINESS_MODES } from "../screens/business_modes.js";
@@ -57,4 +59,155 @@ const txExpense = recordFinancialTransaction({
   amount: 15000,
   isTaxable: true,
   hasProofDoc: true,
-  occurredAt: new Date(Date.UTC(2
+  occurredAt: new Date(Date.UTC(2026, 9, 15)).getTime()
+});
+const cashState = evaluateCashflowAndDebts({
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  upcomingExpenses: 10000,
+  safetyBuffer: 20000
+});
+assert.equal(cashState.currentCash, 35000);
+assert.equal(cashState.cashGapRisk, false);
+
+// 3. Проверка налоговых операций за квартал
+const validation = validateQuarterTransactions([txIncome.transaction, txExpense.transaction], 2026, 4);
+assert.equal(validation.canBuildDraft, true);
+assert.equal(validation.errorCount, 0);
+
+// 4. Заказы, доставки и задачи смены
+const orderRes = createBusinessOrder({
+  id: "ord_1",
+  orderType: "delivery",
+  status: "confirmed",
+  deliveryAddress: "ул. Садовая, 12",
+  deliveryZone: "Центр",
+  scheduledAt: 2000,
+  items: [{ titleSnapshot: "Кофе зерновой 1 кг", qty: 2, unitPrice: 900 }]
+});
+const orderDone = updateOrderState(orderRes.order, { status: "completed", paidAmountDelta: 1800 });
+assert.equal(orderDone.order.paid_amount, 1800);
+
+const routeSheet = buildDeliveryRouteSheet([orderRes.order]);
+assert.equal(routeSheet.totalStops, 1);
+
+const taskRes = createBusinessTask({ id: "t_1", title: "Проверить витрину", dueAt: 100 });
+const shiftEval = evaluateShiftTasks([taskRes.task], 500);
+assert.equal(shiftEval.summary.overdueCount, 1);
+const taskDone = setTaskStatus(shiftEval.tasks[0], "done");
+assert.equal(taskDone.task.status, "done");
+
+// 5. Разбор команды и подтверждение предложения агента
+const parsedTax = parseBusinessCommand("Сформируй декларацию за 4 квартал 2026 года");
+assert.equal(parsedTax.agentName, AGENT_NAMES.TAX);
+assert.equal(parsedTax.extracted.quarter, 4);
+assert.equal(parsedTax.extracted.year, 2026);
+
+const prop = buildAgentProposal({
+  agentName: AGENT_NAMES.TAX,
+  title: "Декларация 4 квартал",
+  summary: "Готов черновик",
+  actionType: "generate_quarterly_declaration",
+  payload: { quarter: 4 }
+});
+const approved = approveAgentProposal(prop);
+assert.equal(approved.proposal.status, "executed");
+const rejected = rejectAgentProposal(prop, "Перепроверить чеки");
+assert.equal(rejected.proposal.status, "rejected");
+
+// 6. Экраны, режимы бизнеса и управленческая сводка
+const modeCfg = getBusinessModeConfig(BUSINESS_MODES.RETAIL_STOCK);
+assert.equal(modeCfg.primaryScreen, "Склад");
+
+const stockScreen = buildStockScreenState([afterSale.item]);
+assert.equal(stockScreen.lowStockCount, 1);
+
+const opsScreen = buildOperationsScreenState({ orders: [orderRes.order], tasks: [taskDone.task], nowMs: 600 });
+assert.equal(opsScreen.ordersCount, 1);
+
+const agentsScreen = buildAgentsScreenState([approved.proposal]);
+assert.equal(agentsScreen.agents.length, 6);
+
+const finTaxScreen = buildFinanceAndTaxScreenState({
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  year: 2026,
+  quarter: 4,
+  taxRegime: "usn_6",
+  includeDeclarationDraft: true
+});
+assert.ok(finTaxScreen.declarationExport.readableSummary.includes("ЧЕРНОВИК КВАРТАЛЬНОЙ ДЕКЛАРАЦИИ"));
+
+const outboxSample = createOutboxItem({
+  entityTable: "tasks",
+  entityId: taskDone.task.id,
+  operation: "update",
+  delta: { status: "done" }
+});
+
+const summary = buildExecutiveSummary({
+  modeConfig: modeCfg,
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  items: [afterSale.item],
+  orders: [orderRes.order],
+  tasks: [taskDone.task],
+  proposals: [approved.proposal],
+  outbox: [outboxSample],
+  year: 2026,
+  quarter: 4,
+  nowMs: 600
+});
+assert.ok(summary.readableReport.includes("СВОДКА ПО БИЗНЕСУ"));
+
+// 7. Архивация и резервная копия локальных данных
+const oldDeletedTask = {
+  ...taskDone.task,
+  deleted_at: 1000,
+  sync_status: "synced"
+};
+const prunable = selectPrunableDeletedRecords([oldDeletedTask], {
+  retentionDays: 30,
+  nowMs: 1000 + 31 * 24 * 60 * 60 * 1000
+});
+assert.equal(prunable.length, 1);
+
+const backupSnapshot = buildLocalBackupSnapshot({
+  businessMode: BUSINESS_MODES.RETAIL_STOCK,
+  items: [afterSale.item],
+  counterparties: [cpUpdated.counterparty],
+  orders: [orderRes.order],
+  transactions: [txIncome.transaction, txExpense.transaction],
+  tasks: [taskDone.task],
+  proposals: [approved.proposal],
+  outbox: [outboxSample]
+});
+const backupCheck = validateBackupSnapshot(backupSnapshot);
+assert.equal(backupCheck.valid, true);
+
+// 8. Проверка клиента облачной отправки с mock fetch
+async function runAsyncChecks() {
+  const flushResult = await flushOfflineOutbox({
+    outboxRows: [outboxSample],
+    endpointUrl: "https://example.local/api/sync",
+    fetchImpl: async (_url, options) => {
+      const parsedBody = JSON.parse(options.body);
+      return {
+        ok: true,
+        json: async () => ({
+          syncedOutboxIds: parsedBody.items.map((i) => i.outboxId),
+          nextCursor: 999
+        })
+      };
+    }
+  });
+
+  assert.equal(flushResult.processedIds.length, 1);
+  assert.equal(flushResult.remainingOutbox.length, 0);
+  console.log("Расширенная проверка пройдена: все модули, экраны, синхронизация, резервные копии и 6 ИИ-агентов готовы.");
+}
+
+runAsyncChecks().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
