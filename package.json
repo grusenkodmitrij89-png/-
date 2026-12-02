@@ -1,0 +1,13 @@
+{
+  "name": "pocket-coo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node mobile/agents/test_runner.js && node mobile/agents/full_system_check.js"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.0",
+    "@capacitor/core": "^6.1.0"
+  }
+}
