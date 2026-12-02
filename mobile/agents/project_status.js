@@ -55,6 +55,7 @@ export const PROJECT_MODULES_MAP = [
       "backend/sync_client.js",
       "backend/inbound_sync.js",
       "backend/full_sync_cycle.js",
+      "backend/sync_runner.js",
       "mobile/agents/test_runner.js",
       "mobile/agents/full_system_check.js",
       "mobile/agents/release_readiness.js",
