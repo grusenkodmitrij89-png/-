@@ -19,17 +19,19 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Настроить Java 17
+      - name: Настроить Java 17 и Android SDK
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "17"
+      - uses: android-actions/setup-android@v3
 
-      - name: Установить зависимости Node (если есть package.json)
+      - name: Установить зависимости Node и Capacitor Android
         run: |
           if [ -f package.json ]; then
             npm install
           fi
+          npm install --no-save @capacitor/android@6.1.0
 
       - name: Проверить синтаксис модулей и прогнать автотесты
         run: |
@@ -75,21 +77,19 @@ jobs:
           node -e "import('./mobile/agents/project_status.js').then(m => { console.log(JSON.stringify(m.getProjectReadinessReport(), null, 2)); })" > build_artifacts/project_status.json
           node -e "import('./mobile/agents/release_readiness.js').then(m => { console.log(m.evaluateReleaseReadiness().readableReport); })" > build_artifacts/release_readiness.txt
 
-      - name: Собрать Debug APK (если присутствует папка android/)
+      - name: Инициализировать Android и собрать pocket-coo-debug.apk
         run: |
-          if [ -f android/gradlew ]; then
-            chmod +x android/gradlew
-            if [ -f package.json ] && grep -q "@capacitor/cli" package.json; then
-              npx cap copy android
-            fi
-            cd android
-            ./gradlew assembleDebug --no-daemon
-            cd ..
-            cp android/app/build/outputs/apk/debug/app-debug.apk build_artifacts/pocket-coo-debug.apk
+          if [ ! -f android/gradlew ]; then
+            npx cap add android
           else
-            echo "Папка android/ ещё не добавлена в репозиторий. Чтобы получить APK, добавь папку android/ (через npx cap add android на ПК или в шаге workflow)." > build_artifacts/apk_status.txt
+            npx cap copy android
           fi
-          ls -la build_artifacts
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk build_artifacts/pocket-coo-debug.apk
+          ls -lh build_artifacts
 
       - name: Сохранить артефакты и APK
         uses: actions/upload-artifact@v4
