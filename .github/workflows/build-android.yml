@@ -56,9 +56,11 @@ jobs:
             node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json', 'utf8')); console.log('agents.json в порядке');"
           fi
 
-          find mobile backend -name "*.js" -type f 2>/dev/null | sort | while read -r f; do
+          find mobile backend -name "*.js" -type f 2>/dev/null | sort | while IFS= read -r f; do
             echo "Проверяю: $f"
-            node --check "$f"
+            if ! node --check "$f" 2>/dev/null; then
+              node --input-type=module --check < "$f"
+            fi
           done
 
           if [ -f mobile/agents/test_runner.js ]; then
