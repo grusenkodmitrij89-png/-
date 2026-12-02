@@ -34,6 +34,7 @@ jobs:
           node --check mobile/agents/proposal_executor.js
           node --check mobile/agents/agent_actions_hub.js
           node --check mobile/agents/project_status.js
+          node --check mobile/agents/release_readiness.js
           node --check mobile/tax_engine/tax_calculator.js
           node --check mobile/tax_engine/tax_validator.js
           node --check mobile/tax_engine/declaration_exporter.js
@@ -56,6 +57,7 @@ jobs:
           mkdir -p build_artifacts
           echo "Все автотесты и проверки пройдены успешно: $(date -u)" > build_artifacts/build_report.txt
           node -e "import('./mobile/agents/project_status.js').then(m => { console.log(JSON.stringify(m.getProjectReadinessReport(), null, 2)); })" > build_artifacts/project_status.json
+          node -e "import('./mobile/agents/release_readiness.js').then(m => { console.log(m.evaluateReleaseReadiness().readableReport); })" > build_artifacts/release_readiness.txt
           ls -la build_artifacts
 
       - name: Сохранить результаты проверки в артефакты GitHub
