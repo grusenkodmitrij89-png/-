@@ -1,5 +1,5 @@
 // Клиент отправки локальной очереди изменений (outbox) на сервер синхронизации
-// Поддерживает Bearer-авторизацию, таймаут запроса и обработку сетевых/HTTP ошибок
+// Поддерживает Bearer-авторизацию, таймаут, retry с backoff при таймаутах/5xx и обработку ошибок
 
 function buildAuthHeaders(authToken) {
   const headers = {
@@ -13,7 +13,25 @@ function buildAuthHeaders(authToken) {
   return headers;
 }
 
-async function postJsonWithTimeout(url, payload, { authToken = "", timeoutMs = 15000, fetchImpl = fetch } = {}) {
+function isRetryableSyncError(err) {
+  if (!err) return false;
+  if (err.code === "SYNC_TIMEOUT" || err.name === "AbortError") return true;
+  if (typeof err.status === "number" && err.status >= 500 && err.status <= 599) return true;
+  if (err.status === undefined && err.name !== "SyntaxError") return true;
+  return false;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeBackoffDelay(attemptIndex, baseDelayMs = 300) {
+  const exp = baseDelayMs * Math.pow(2, attemptIndex);
+  const jitter = Math.floor(Math.random() * Math.min(100, baseDelayMs));
+  return exp + jitter;
+}
+
+async function postJsonOnce(url, payload, { authToken = "", timeoutMs = 15000, fetchImpl = fetch } = {}) {
   if (!url || typeof url !== "string") {
     throw new Error("Не указан корректный URL эндпоинта синхронизации.");
   }
@@ -59,6 +77,27 @@ async function postJsonWithTimeout(url, payload, { authToken = "", timeoutMs = 1
   }
 }
 
+async function postJsonWithRetry(
+  url,
+  payload,
+  { authToken = "", timeoutMs = 15000, maxRetries = 2, baseRetryDelayMs = 300, fetchImpl = fetch } = {}
+) {
+  let attempt = 0;
+
+  while (true) {
+    try {
+      return await postJsonOnce(url, payload, { authToken, timeoutMs, fetchImpl });
+    } catch (err) {
+      if (attempt >= maxRetries || !isRetryableSyncError(err)) {
+        throw err;
+      }
+      const delay = computeBackoffDelay(attempt, baseRetryDelayMs);
+      attempt += 1;
+      await sleepMs(delay);
+    }
+  }
+}
+
 /**
  * Отправляет элементы очереди outbox на сервер и возвращает обновленную очередь
  */
@@ -68,6 +107,8 @@ export async function flushOfflineOutbox({
   authToken = "",
   timeoutMs = 15000,
   batchSize = 50,
+  maxRetries = 2,
+  baseRetryDelayMs = 300,
   fetchImpl = fetch
 }) {
   const queue = Array.isArray(outboxRows) ? [...outboxRows] : [];
@@ -94,10 +135,10 @@ export async function flushOfflineOutbox({
       createdAt: row.createdAt || row.created_at
     }));
 
-    const data = await postJsonWithTimeout(
+    const data = await postJsonWithRetry(
       endpointUrl,
       { items: itemsPayload },
-      { authToken, timeoutMs, fetchImpl }
+      { authToken, timeoutMs, maxRetries, baseRetryDelayMs, fetchImpl }
     );
 
     const syncedIds = Array.isArray(data.syncedOutboxIds)
