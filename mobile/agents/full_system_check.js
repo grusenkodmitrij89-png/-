@@ -262,7 +262,7 @@ assert.equal(inboundMerge.summary.keptLocal, 1);
 assert.equal(inboundMerge.summary.inserted, 1);
 assert.equal(inboundMerge.serverCursor, 1500);
 
-// 10. Проверка клиента облачной отправки и полного цикла синхронизации
+// 10. Проверка клиента облачной отправки, цикла синхронизации и retry при 5xx/таймаутах
 async function runAsyncChecks() {
   const flushResult = await flushOfflineOutbox({
     outboxRows: [outboxSample],
@@ -277,3 +277,77 @@ async function runAsyncChecks() {
         })
       };
     }
+  });
+
+  assert.equal(flushResult.processedIds.length, 1);
+  assert.equal(flushResult.remainingOutbox.length, 0);
+
+  let pushAttempts = 0;
+  let pullAttempts = 0;
+
+  const cycleResult = await runFullSyncCycle({
+    outboxRows: [outboxSample],
+    localStore: { tasks: [taskDone.task] },
+    cursor: 100,
+    pushEndpointUrl: "https://example.local/api/sync/push",
+    pullEndpointUrl: "https://example.local/api/sync/pull",
+    authToken: "test_bearer_token",
+    maxRetries: 2,
+    baseRetryDelayMs: 10,
+    fetchImpl: async (_url, options) => {
+      if (options?.method === "POST") {
+        pushAttempts += 1;
+        assert.equal(options.headers.Authorization, "Bearer test_bearer_token");
+        if (pushAttempts === 1) {
+          return {
+            ok: false,
+            status: 503,
+            statusText: "Service Unavailable",
+            json: async () => ({ error: "Temporary overload" })
+          };
+        }
+        const parsedBody = JSON.parse(options.body);
+        return {
+          ok: true,
+          json: async () => ({
+            syncedOutboxIds: parsedBody.items.map((i) => i.outboxId),
+            nextCursor: 200
+          })
+        };
+      }
+
+      pullAttempts += 1;
+      if (pullAttempts === 1) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          changes: {
+            tasks: [
+              { id: "t_remote_1", title: "Задача из облака", status: "open", updated_at: 8000 }
+            ]
+          },
+          nextCursor: 250
+        })
+      };
+    }
+  });
+
+  assert.equal(cycleResult.ok, true);
+  assert.equal(pushAttempts, 2);
+  assert.equal(pullAttempts, 2);
+  assert.equal(cycleResult.pushedCount, 1);
+  assert.equal(cycleResult.remainingOutbox.length, 0);
+  assert.equal(cycleResult.pullSummary.inserted, 1);
+  assert.equal(cycleResult.cursor, 250);
+
+  console.log("Расширенная проверка пройдена: все модули, экраны, синхронизация, резервные копии и 6 ИИ-агентов готовы.");
+}
+
+runAsyncChecks().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
