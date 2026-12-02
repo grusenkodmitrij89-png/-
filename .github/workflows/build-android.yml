@@ -41,6 +41,7 @@ jobs:
           node --check mobile/screens/finance_tax_screen.js
           node --check mobile/screens/operations_stock_agents_screen.js
           node --check mobile/screens/executive_summary.js
+          node --check mobile/screens/global_search.js
           node --check backend/routes/sync_and_agents.js
           node --check backend/sync_client.js
           node --check backend/inbound_sync.js
