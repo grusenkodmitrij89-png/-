@@ -5,16 +5,31 @@
 - **6 ИИ-агентов (`mobile/agents/`, `backend/prompts_tools/agents.json`)**: маршрутизация задач, разбор команд, создание и подтверждение/отклонение предложений, единый хаб исполнения действий с постановкой изменений в `outbox`.
 - **Налоговый движок (`mobile/tax_engine/`)**: квартальный расчет налога (включая УСН 6%), валидация операций за квартал и выгрузка читаемого черновика декларации.
 - **Экраны, режимы и поиск (`mobile/screens/`)**: пресеты режимов бизнеса, состояния экранов склада/операций/агентов/финансов и налогов, быстрый оффлайн-поиск и управленческая сводка.
-- **Синхронизация и CI (`backend/`, `.github/workflows/build-android.yml`)**: отправка очереди батчами с `Bearer`-токеном и таймаутом, автоматический `retry` с экспоненциальной задержкой при `5xx` и таймаутах, отказ от повторов при `4xx` (например, `401`) с сохранением `outbox`, прием серверных изменений с защитой более свежих локальных правок по `updated_at`, полный цикл синхронизации и автоматическая проверка в GitHub Actions.
+- **Синхронизация и CI (`backend/`, `.github/workflows/build-android.yml`)**: отправка очереди батчами с `Bearer`-токеном и таймаутом, автоматический `retry` с экспоненциальной задержкой при `5xx` и таймаутах, отказ от повторов при `4xx` (например, `401`) с сохранением `outbox`, прием серверных изменений с защитой более свежих локальных правок по `updated_at`, полный цикл синхронизации, UI-раннер (`backend/sync_runner.js`) и автоматическая проверка в GitHub Actions.
 
-## 2. Локальные проверки и тесты
-- Быстрый набор тестов: `node mobile/agents/test_runner.js`
-- Полная сквозная проверка всех модулей и сценариев: `node mobile/agents/full_system_check.js`
-- Отчет о готовности файлов и разделов:
-  `node -e "import('./mobile/agents/release_readiness.js').then(m => console.log(m.evaluateReleaseReadiness().readableReport))"`
+## 2. Переменные окружения и запуск через `backend/sync_runner.js`
+- **Обязательные переменные для подключения к облаку**:
+  - `SYNC_PUSH_URL` — адрес серверного эндпоинта отправки локальной очереди (`POST`).
+  - `SYNC_PULL_URL` — адрес серверного эндпоинта получения изменений (`GET`).
+  - `SYNC_AUTH_TOKEN` — токен доступа (`Bearer`) для авторизации запросов.
+- **Опциональные переменные**:
+  - `SYNC_TIMEOUT_MS` (по умолчанию `15000`), `SYNC_BATCH_SIZE` (по умолчанию `50`), `SYNC_MAX_RETRIES` (по умолчанию `2`), `SYNC_RETRY_DELAY_MS` (по умолчанию `300`).
 
-## 3. Чек-лист перед подключением облака и сборкой APK
-1. Убедись, что последний запуск во вкладке **Actions** на GitHub завершился зеленой галочкой и сохранил артефакты (`build_report.txt`, `project_status.json`, `release_readiness.txt`, `RELEASE_GUIDE.md`).
-2. Подключи реальные эндпоинты `pushEndpointUrl` и `pullEndpointUrl` в `runFullSyncCycle`, передай `authToken` (`Bearer`) и при необходимости настрой `timeoutMs`, `maxRetries` и `baseRetryDelayMs`.
-3. Проверь поведение при истечении токена (`401`): очередь `outbox` остаётся на устройстве до обновления токена и повторного запуска синхронизации.
-4. Проверь сценарий восстановления из резервной копии на чистом устройстве и заверши упаковку в Android-оболочку.
+Пример запуска через `runSyncForUi`:
+
+```javascript
+import { runSyncForUi } from "./backend/sync_runner.js";
+
+const syncState = await runSyncForUi({
+  store: currentStore,
+  cursor: currentCursor,
+  config: {
+    // Явные значения из настроек приложения имеют приоритет над process.env
+  }
+});
+
+if (syncState.ok) {
+  currentStore = syncState.store;
+  currentCursor = syncState.cursor;
+}
+console.log(syncState.status, syncState.uiMessage);
