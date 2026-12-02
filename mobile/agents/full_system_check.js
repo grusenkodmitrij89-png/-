@@ -12,6 +12,7 @@ import { restoreFromBackupSnapshot } from "../db/restore_manager.js";
 import { flushOfflineOutbox } from "../../backend/sync_client.js";
 import { applyInboundSyncChanges } from "../../backend/inbound_sync.js";
 import { runFullSyncCycle } from "../../backend/full_sync_cycle.js";
+import { runSyncForUi } from "../../backend/sync_runner.js";
 import { parseBusinessCommand } from "./command_parser.js";
 import { approveAgentProposal, rejectAgentProposal } from "./proposal_executor.js";
 import { buildAgentProposal, AGENT_NAMES } from "./agent_router.js";
@@ -262,7 +263,7 @@ assert.equal(inboundMerge.summary.keptLocal, 1);
 assert.equal(inboundMerge.summary.inserted, 1);
 assert.equal(inboundMerge.serverCursor, 1500);
 
-// 10. Проверка клиента облачной отправки, цикла синхронизации, retry и ошибки 401
+// 10. Проверка клиента облачной отправки, цикла синхронизации, retry, 401 и UI-раннера
 async function runAsyncChecks() {
   const flushResult = await flushOfflineOutbox({
     outboxRows: [outboxSample],
@@ -353,4 +354,102 @@ async function runAsyncChecks() {
     pullEndpointUrl: "https://example.local/api/sync/pull",
     authToken: "expired_token",
     maxRetries: 2,
-    baseRetry
+    baseRetryDelayMs: 10,
+    fetchImpl: async () => {
+      authFailAttempts += 1;
+      return {
+        ok: false,
+        status: 401,
+        statusText: "Unauthorized",
+        json: async () => ({ error: "Invalid token" })
+      };
+    }
+  });
+
+  assert.equal(unauthResult.ok, false);
+  assert.equal(unauthResult.error.status, 401);
+  assert.equal(authFailAttempts, 1);
+  assert.equal(unauthResult.remainingOutbox.length, 1);
+  assert.equal(unauthResult.cursor, 250);
+
+  const notConfiguredUi = await runSyncForUi({
+    store: { tasks: [taskDone.task], outbox: [outboxSample] },
+    cursor: 250,
+    config: {},
+    env: {}
+  });
+  assert.equal(notConfiguredUi.ok, false);
+  assert.equal(notConfiguredUi.status, "not_configured");
+  assert.equal(notConfiguredUi.remainingOutbox.length, 1);
+
+  const authErrorUi = await runSyncForUi({
+    store: { tasks: [taskDone.task], outbox: [outboxSample] },
+    cursor: 250,
+    env: {
+      SYNC_PUSH_URL: "https://example.local/api/sync/push",
+      SYNC_PULL_URL: "https://example.local/api/sync/pull",
+      SYNC_AUTH_TOKEN: "bad_token",
+      SYNC_MAX_RETRIES: "1",
+      SYNC_RETRY_DELAY_MS: "10"
+    },
+    fetchImpl: async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      json: async () => ({ error: "Token expired" })
+    })
+  });
+  assert.equal(authErrorUi.ok, false);
+  assert.equal(authErrorUi.status, "auth_error");
+  assert.equal(authErrorUi.requiresAuth, true);
+  assert.equal(authErrorUi.canRetry, false);
+  assert.equal(authErrorUi.remainingOutbox.length, 1);
+
+  const syncedUi = await runSyncForUi({
+    store: { tasks: [taskDone.task], outbox: [outboxSample] },
+    cursor: 250,
+    env: {
+      SYNC_PUSH_URL: "https://example.local/api/sync/push",
+      SYNC_PULL_URL: "https://example.local/api/sync/pull",
+      SYNC_AUTH_TOKEN: "valid_token",
+      SYNC_MAX_RETRIES: "1",
+      SYNC_RETRY_DELAY_MS: "10"
+    },
+    fetchImpl: async (_url, options) => {
+      if (options?.method === "POST") {
+        const parsedBody = JSON.parse(options.body);
+        return {
+          ok: true,
+          json: async () => ({
+            syncedOutboxIds: parsedBody.items.map((i) => i.outboxId),
+            nextCursor: 260
+          })
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          changes: {
+            tasks: [
+              { id: "t_ui_synced", title: "Задача для UI", status: "open", updated_at: 9000 }
+            ]
+          },
+          nextCursor: 270
+        })
+      };
+    }
+  });
+  assert.equal(syncedUi.ok, true);
+  assert.equal(syncedUi.status, "synced");
+  assert.equal(syncedUi.pushedCount, 1);
+  assert.equal(syncedUi.pulledCount, 1);
+  assert.equal(syncedUi.remainingOutbox.length, 0);
+  assert.equal(syncedUi.cursor, 270);
+
+  console.log("Расширенная проверка пройдена: все модули, экраны, синхронизация, резервные копии и 6 ИИ-агентов готовы.");
+}
+
+runAsyncChecks().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
