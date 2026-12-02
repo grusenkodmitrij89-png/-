@@ -55,6 +55,8 @@ jobs:
       - name: Подготовить отчет проверки для Android-сборки
         run: |
           mkdir -p build_artifacts
+          test -f RELEASE_GUIDE.md
+          cp RELEASE_GUIDE.md build_artifacts/RELEASE_GUIDE.md
           echo "Все автотесты и проверки пройдены успешно: $(date -u)" > build_artifacts/build_report.txt
           node -e "import('./mobile/agents/project_status.js').then(m => { console.log(JSON.stringify(m.getProjectReadinessReport(), null, 2)); })" > build_artifacts/project_status.json
           node -e "import('./mobile/agents/release_readiness.js').then(m => { console.log(m.evaluateReleaseReadiness().readableReport); })" > build_artifacts/release_readiness.txt
