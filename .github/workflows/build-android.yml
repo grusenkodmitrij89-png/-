@@ -19,23 +19,35 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Проверить синтаксис и прогнать тесты логики
+      - name: Проверить синтаксис модулей и прогнать автотесты
         run: |
           node --check mobile/db/sync_manager.js
+          node --check mobile/db/stock_manager.js
+          node --check mobile/db/finance_manager.js
+          node --check mobile/db/orders_manager.js
+          node --check mobile/db/tasks_manager.js
+          node --check mobile/db/counterparties_manager.js
           node --check mobile/agents/agent_router.js
+          node --check mobile/agents/command_parser.js
+          node --check mobile/agents/proposal_executor.js
           node --check mobile/tax_engine/tax_calculator.js
+          node --check mobile/tax_engine/declaration_exporter.js
           node --check mobile/screens/app_state_demo.js
+          node --check mobile/screens/business_modes.js
+          node --check mobile/screens/finance_tax_screen.js
+          node --check mobile/screens/operations_stock_agents_screen.js
           node --check backend/routes/sync_and_agents.js
           node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json', 'utf8')); console.log('agents.json в порядке');"
           node mobile/agents/test_runner.js
+          node mobile/agents/full_system_check.js
 
-      - name: Подготовить отчет сборки для Android
+      - name: Подготовить отчет проверки для Android-сборки
         run: |
           mkdir -p build_artifacts
-          echo "Проверка и тесты пройдены успешно: $(date -u)" > build_artifacts/build_report.txt
+          echo "Все автотесты и проверки пройдены успешно: $(date -u)" > build_artifacts/build_report.txt
           ls -la build_artifacts
 
-      - name: Сохранить результаты сборки в артефакты GitHub
+      - name: Сохранить результаты проверки в артефакты GitHub
         uses: actions/upload-artifact@v4
         with:
           name: android-build-artifacts
