@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pocket COO</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 16px; background: #0f172a; color: #f8fafc; }
+    .card { background: #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    input, button { padding: 10px 12px; border-radius: 8px; border: 0; font-size: 15px; }
+    input { width: 100%; box-sizing: border-box; margin-bottom: 8px; background: #0f172a; color: #fff; }
+    button { background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; margin-right: 8px; margin-bottom: 8px; }
+    pre { white-space: pre-wrap; background: #0f172a; padding: 10px; border-radius: 8px; font-size: 13px; }
+    .status { font-size: 13px; color: #93c5fd; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <h2>Pocket COO</h2>
+  <div id="status" class="status">Загрузка...</div>
+
+  <div class="card">
+    <input id="cmdInput" placeholder="Команда агенту (например: Создай задачу проверить витрину)" />
+    <button id="runCmdBtn">Выполнить команду</button>
+    <button id="syncBtn">Синхронизировать</button>
+  </div>
+
+  <div class="card">
+    <input id="searchInput" placeholder="Быстрый оффлайн-поиск (товар, клиент, задача...)" />
+    <button id="searchBtn">Найти</button>
+    <pre id="searchOut">Результаты поиска появятся здесь</pre>
+  </div>
+
+  <div class="card">
+    <h3>Управленческая сводка</h3>
+    <pre id="summaryOut"></pre>
+  </div>
+
+  <script type="module">
+    import {
+      createInitialPocketCooState,
+      runCommandInPocketCoo,
+      searchPocketCoo,
+      getPocketCooSummary,
+      syncPocketCooNow
+    } from "../mobile/app_bridge.js";
+
+    let appState = createInitialPocketCooState();
+
+    function render() {
+      document.getElementById("status").textContent =
+        `${appState.lastSyncStatus} | Очередь outbox: ${appState.store.outbox.length}`;
+      const summary = getPocketCooSummary(appState);
+      document.getElementById("summaryOut").textContent = summary.readableReport;
+    }
+
+    document.getElementById("runCmdBtn").addEventListener("click", () => {
+      const input = document.getElementById("cmdInput");
+      if (!input.value.trim()) return;
+      appState = runCommandInPocketCoo(appState, input.value);
+      input.value = "";
+      render();
+    });
+
+    document.getElementById("searchBtn").addEventListener("click", () => {
+      const q = document.getElementById("searchInput").value;
+      const res = searchPocketCoo(appState, q);
+      document.getElementById("searchOut").textContent = JSON.stringify(res, null, 2);
+    });
+
+    document.getElementById("syncBtn").addEventListener("click", async () => {
+      appState = await syncPocketCooNow(appState);
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>
