@@ -2,17 +2,12 @@ name: Сборка Android-приложения (Pocket COO)
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 jobs:
   verify-and-build-android:
     runs-on: ubuntu-latest
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Скачать код репозитория
@@ -26,74 +21,71 @@ jobs:
       - name: Настроить Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
+          distribution: temurin
           java-version: "17"
+          cache: gradle
 
-      - name: Подготовить Android SDK и принять лицензии
+      - name: Настроить Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Установить платформу и build-tools
+        run: sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Установить зависимости Node и Capacitor
         run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/licenses"
-          SDKMANAGER=$(command -v sdkmanager || find /usr/local/lib/android/sdk -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
-          if [ -z "$SDKMANAGER" ]; then
-            mkdir -p "$ANDROID_HOME/cmdline-tools"
-            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
-            unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
-            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -f package.json ]; then
+            npm init -y
           fi
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          npm install --no-audit --no-fund
+          npm install -D --no-audit --no-fund \
+            @capacitor/core@6.1.0 \
+            @capacitor/cli@6.1.0 \
+            @capacitor/android@6.1.0
 
-      - name: Установить зависимости Node и Capacitor Android
-        run: |
-          if [ -f package.json ]; then
-            npm install --no-audit --no-fund
-          fi
-          npm install --no-save --no-audit --no-fund @capacitor/android@6.1.0
-
-      - name: Проверить существующие JS-файлы и тесты
+      - name: Проверить JS-файлы и тесты
         run: |
           if [ -f backend/prompts_tools/agents.json ]; then
-            node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json', 'utf8')); console.log('agents.json в порядке');"
+            node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json','utf8')); console.log('agents.json в порядке')"
           fi
 
-          find mobile backend -name "*.js" -type f 2>/dev/null | sort | while IFS= read -r f; do
-            echo "Проверяю: $f"
-            if ! node --check "$f" 2>/dev/null; then
-              node --input-type=module --check < "$f"
+          failed=0
+          while IFS= read -r f; do
+            if node --check "$f" 2>/dev/null; then
+              echo "OK: $f"
+            else
+              tmp="$(mktemp --suffix=.mjs)"
+              cp "$f" "$tmp"
+              if node --check "$tmp" 2>/dev/null; then
+                echo "OK (ESM): $f"
+              else
+                echo "::error file=$f::Синтаксическая ошибка"
+                node --check "$tmp" || true
+                failed=1
+              fi
+              rm -f "$tmp"
             fi
-          done
+          done < <(find mobile backend -name "*.js" -type f -not -path "*/node_modules/*" 2>/dev/null | sort)
 
           if [ -f mobile/agents/test_runner.js ]; then
             echo "Запускаю test_runner.js..."
-            node mobile/agents/test_runner.js || echo "⚠️ test_runner.js завершился с ошибкой (продолжаем)"
+            node mobile/agents/test_runner.js || echo "::warning::test_runner.js завершился с ошибкой"
           fi
 
           if [ -f mobile/agents/full_system_check.js ]; then
             echo "Запускаю full_system_check.js..."
-            node mobile/agents/full_system_check.js || echo "⚠️ full_system_check.js завершился с ошибкой (продолжаем)"
+            node mobile/agents/full_system_check.js || echo "::warning::full_system_check.js завершился с ошибкой"
           fi
 
-      - name: Подготовить www/ и собрать pocket-coo-debug.apk
+          exit $failed
+
+      - name: Подготовить www/ и конфиг Capacitor
         run: |
           mkdir -p www/mobile www/backend build_artifacts
-          if [ -d mobile ]; then cp -r mobile/* www/mobile/ 2>/dev/null || true; fi
-          if [ -d backend ]; then cp -r backend/* www/backend/ 2>/dev/null || true; fi
+          [ -d mobile ] && cp -r mobile/. www/mobile/ || true
+          [ -d backend ] && cp -r backend/. www/backend/ || true
 
-          if [ ! -f android/gradlew ]; then
-            npx cap add android
-          else
-            npx cap copy android
-          fi
-
-          chmod +x android/gradlew
-          cd android
-          ./gradlew assembleDebug --no-daemon --stacktrace
-          cd ..
-          cp android/app/build/outputs/apk/debug/app-debug.apk build_artifacts/pocket-coo-debug.apk
-          ls -lh build_artifacts
-
-      - name: Сохранить артефакты и APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-build-artifacts
-          path: build_artifacts/
+          if [ ! -f www/index.html ]; then
+            if [ -f mobile/index.html ]; then
+              cp mobile/index.html www/index.html
+            else
+              echo '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pocket COO</title></head><body><h1>Pocket COO</h1></body>
