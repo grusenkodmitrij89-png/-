@@ -1,0 +1,112 @@
+{
+  "agents": [
+    {
+      "id": "StockAgent",
+      "title_ru": "Склад и закупки",
+      "role": "Следит за остатками товаров и материалов, принимает накладные, считает себестоимость и готовит черновики закупок.",
+      "requires_approval_for": ["create_purchase_order", "write_off_stock"],
+      "tools": [
+        {
+          "name": "stock_record_delivery_note",
+          "description_ru": "Приходует товары по накладной поставщика, обновляет остатки и себестоимость.",
+          "required_fields": ["supplier_name", "items"]
+        },
+        {
+          "name": "stock_propose_reorder",
+          "description_ru": "Предлагает закупить позиции, остаток которых упал ниже минимального порога.",
+          "required_fields": ["lines"]
+        }
+      ]
+    },
+    {
+      "id": "FinanceAgent",
+      "title_ru": "Деньги и учет",
+      "role": "Учитывает доходы и расходы, считает чистую прибыль, следит за долгами клиентов и предупреждает о нехватке денег.",
+      "requires_approval_for": ["record_large_expense", "mark_debt_paid"],
+      "tools": [
+        {
+          "name": "finance_log_transaction",
+          "description_ru": "Записывает приход или расход, обновляет баланс клиента/поставщика и отмечает, облагается ли операция налогом.",
+          "required_fields": ["direction", "category", "amount"]
+        },
+        {
+          "name": "finance_check_cashflow_risk",
+          "description_ru": "Проверяет прогноз остатка денег на выбранное число дней вперед и находит просроченные долги.",
+          "required_fields": ["horizon_days"]
+        }
+      ]
+    },
+    {
+      "id": "SalesAgent",
+      "title_ru": "Клиенты и заявки",
+      "role": "Принимает заявки, оформляет продажи и записи на услуги, готовит напоминания об оплате и возврат клиентов.",
+      "requires_approval_for": ["send_client_message", "create_discount_order"],
+      "tools": [
+        {
+          "name": "sales_create_order_or_booking",
+          "description_ru": "Создает заказ, продажу или запись на услугу и при необходимости резервирует товар.",
+          "required_fields": ["counterparty_name", "order_type", "items"]
+        },
+        {
+          "name": "sales_propose_followup",
+          "description_ru": "Готовит черновик сообщения клиенту: напоминание об оплате, подтверждение записи или повторное предложение.",
+          "required_fields": ["counterparty_id", "goal", "draft_message"]
+        }
+      ]
+    },
+    {
+      "id": "OpsAgent",
+      "title_ru": "Задачи и смены",
+      "role": "Превращает голосовые и текстовые поручения в задачи, контролирует сроки и помогает закрывать смены.",
+      "requires_approval_for": ["reassign_task", "close_shift"],
+      "tools": [
+        {
+          "name": "ops_create_task",
+          "description_ru": "Создает задачу или пункт проверки смены с указанием срока и исполнителя.",
+          "required_fields": ["title"]
+        },
+        {
+          "name": "ops_update_task_status",
+          "description_ru": "Отмечает задачу как выполненную, открытую или просроченную.",
+          "required_fields": ["task_id", "status"]
+        }
+      ]
+    },
+    {
+      "id": "RouteAgent",
+      "title_ru": "Логистика и маршруты",
+      "role": "Распределяет доставки по районам, выстраивает порядок точек и фиксирует выдачу заказа с оплатой.",
+      "requires_approval_for": ["change_active_route", "cancel_delivery"],
+      "tools": [
+        {
+          "name": "route_optimize_deliveries",
+          "description_ru": "Группирует заказы на доставку по зонам и задает удобный порядок объезда.",
+          "required_fields": ["date_iso", "ordered_order_ids"]
+        },
+        {
+          "name": "route_complete_delivery",
+          "description_ru": "Закрывает доставку как выполненную или отмененную и фиксирует полученную от клиента оплату.",
+          "required_fields": ["order_id", "outcome"]
+        }
+      ]
+    },
+    {
+      "id": "TaxAgent",
+      "title_ru": "Налоги и квартальная декларация",
+      "role": "В течение квартала проверяет налоговую разметку операций и документы, а раз в квартал по запросу формирует данные для декларации, книгу учета и платеж.",
+      "requires_approval_for": ["generate_quarterly_declaration", "mark_non_taxable_override"],
+      "tools": [
+        {
+          "name": "tax_audit_quarter_readiness",
+          "description_ru": "Проверяет выбранный квартал: есть ли неразмеченные поступления, хватает ли документов по расходам и не превышены ли лимиты режима.",
+          "required_fields": ["year", "quarter"]
+        },
+        {
+          "name": "tax_prepare_quarterly_declaration",
+          "description_ru": "Собирает итоги квартала по выбранному налоговому режиму и формирует пакет для декларации, книги учета доходов и расходов и платежного поручения.",
+          "required_fields": ["year", "quarter", "tax_regime"]
+        }
+      ]
+    }
+  ]
+}
