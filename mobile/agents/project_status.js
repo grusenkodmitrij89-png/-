@@ -11,7 +11,8 @@ export const PROJECT_MODULES_MAP = [
       "mobile/db/orders_manager.js",
       "mobile/db/tasks_manager.js",
       "mobile/db/counterparties_manager.js",
-      "mobile/db/archive_manager.js"
+      "mobile/db/archive_manager.js",
+      "mobile/db/restore_manager.js"
     ]
   },
   {
@@ -70,12 +71,4 @@ export function getProjectReadinessReport() {
     files: section.files
   }));
 
-  const totalFiles = sections.reduce((sum, s) => sum + s.filesCount, 0);
-
-  return {
-    projectName: "Pocket COO (Local-First + 6 AI Agents)",
-    sectionsCount: sections.length,
-    totalFiles,
-    sections
-  };
-}
+  const
