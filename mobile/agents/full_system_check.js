@@ -1,0 +1,131 @@
+// Расширенная автопроверка всех модулей данных, экранов и 6 ИИ-агентов
+
+import assert from "node:assert/strict";
+import { applyDeliveryNoteToItem, deductStockForSale, findLowStockItems } from "../db/stock_manager.js";
+import { recordFinancialTransaction, updateCounterpartyBalance, evaluateCashflowAndDebts } from "../db/finance_manager.js";
+import { createBusinessOrder, updateOrderState, buildDeliveryRouteSheet } from "../db/orders_manager.js";
+import { createBusinessTask, setTaskStatus, evaluateShiftTasks } from "../db/tasks_manager.js";
+import { createCounterparty, findCounterparties, getFollowupCandidates } from "../db/counterparties_manager.js";
+import { parseBusinessCommand } from "./command_parser.js";
+import { approveAgentProposal, rejectAgentProposal } from "./proposal_executor.js";
+import { buildAgentProposal, AGENT_NAMES } from "./agent_router.js";
+import { buildFinanceAndTaxScreenState } from "../screens/finance_tax_screen.js";
+import { buildStockScreenState, buildOperationsScreenState, buildAgentsScreenState } from "../screens/operations_stock_agents_screen.js";
+import { getBusinessModeConfig, BUSINESS_MODES } from "../screens/business_modes.js";
+
+// 1. Склад: приемка, списание и поиск позиций на закупку
+const baseItem = {
+  id: "item_1",
+  name: "Кофе зерновой 1 кг",
+  item_type: "product",
+  stock_qty: 2,
+  min_stock_qty: 5,
+  cost_price: 500,
+  sale_price: 900
+};
+const afterReceipt = applyDeliveryNoteToItem(baseItem, { qty: 10, unitCost: 700 });
+assert.equal(afterReceipt.item.stock_qty, 12);
+assert.equal(afterReceipt.item.cost_price, 666.67);
+
+const afterSale = deductStockForSale(afterReceipt.item, { qty: 9 });
+assert.equal(afterSale.item.stock_qty, 3);
+const lowStock = findLowStockItems([afterSale.item]);
+assert.equal(lowStock.length, 1);
+
+// 2. Клиенты и финансы: долги, транзакции и кассовый разрыв
+const cpRes = createCounterparty({ id: "cp_1", name: "Иван Петров", balance: 4000, lastContactAt: 1000 });
+assert.equal(findCounterparties([cpRes.counterparty], "Иван").length, 1);
+const cpUpdated = updateCounterpartyBalance(cpRes.counterparty, { amountDelta: -4000 });
+assert.equal(cpUpdated.counterparty.balance, 0);
+
+const txIncome = recordFinancialTransaction({
+  id: "tx_100",
+  direction: "income",
+  category: "sales",
+  amount: 50000,
+  isTaxable: true,
+  hasProofDoc: true,
+  occurredAt: new Date(Date.UTC(2026, 9, 10)).getTime()
+});
+const txExpense = recordFinancialTransaction({
+  id: "tx_101",
+  direction: "expense",
+  category: "rent",
+  amount: 15000,
+  isTaxable: true,
+  hasProofDoc: true,
+  occurredAt: new Date(Date.UTC(2026, 9, 15)).getTime()
+});
+const cashState = evaluateCashflowAndDebts({
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  upcomingExpenses: 10000,
+  safetyBuffer: 20000
+});
+assert.equal(cashState.currentCash, 35000);
+assert.equal(cashState.cashGapRisk, false);
+
+// 3. Заказы, доставки и задачи смены
+const orderRes = createBusinessOrder({
+  id: "ord_1",
+  orderType: "delivery",
+  status: "confirmed",
+  deliveryAddress: "ул. Садовая, 12",
+  deliveryZone: "Центр",
+  scheduledAt: 2000,
+  items: [{ titleSnapshot: "Кофе зерновой 1 кг", qty: 2, unitPrice: 900 }]
+});
+const orderDone = updateOrderState(orderRes.order, { status: "completed", paidAmountDelta: 1800 });
+assert.equal(orderDone.order.paid_amount, 1800);
+
+const routeSheet = buildDeliveryRouteSheet([orderRes.order]);
+assert.equal(routeSheet.totalStops, 1);
+
+const taskRes = createBusinessTask({ id: "t_1", title: "Проверить витрину", dueAt: 100 });
+const shiftEval = evaluateShiftTasks([taskRes.task], 500);
+assert.equal(shiftEval.summary.overdueCount, 1);
+const taskDone = setTaskStatus(shiftEval.tasks[0], "done");
+assert.equal(taskDone.task.status, "done");
+
+// 4. Разбор команды и подтверждение предложения агента
+const parsedTax = parseBusinessCommand("Сформируй декларацию за 4 квартал 2026 года");
+assert.equal(parsedTax.agentName, AGENT_NAMES.TAX);
+assert.equal(parsedTax.extracted.quarter, 4);
+assert.equal(parsedTax.extracted.year, 2026);
+
+const prop = buildAgentProposal({
+  agentName: AGENT_NAMES.TAX,
+  title: "Декларация 4 квартал",
+  summary: "Готов черновик",
+  actionType: "generate_quarterly_declaration",
+  payload: { quarter: 4 }
+});
+const approved = approveAgentProposal(prop);
+assert.equal(approved.proposal.status, "executed");
+const rejected = rejectAgentProposal(prop, "Перепроверить чеки");
+assert.equal(rejected.proposal.status, "rejected");
+
+// 5. Экраны и режимы бизнеса
+const modeCfg = getBusinessModeConfig(BUSINESS_MODES.RETAIL_STOCK);
+assert.equal(modeCfg.primaryScreen, "Склад");
+
+const stockScreen = buildStockScreenState([afterSale.item]);
+assert.equal(stockScreen.lowStockCount, 1);
+
+const opsScreen = buildOperationsScreenState({ orders: [orderRes.order], tasks: [taskDone.task], nowMs: 600 });
+assert.equal(opsScreen.ordersCount, 1);
+
+const agentsScreen = buildAgentsScreenState([approved.proposal]);
+assert.equal(agentsScreen.agents.length, 6);
+
+const finTaxScreen = buildFinanceAndTaxScreenState({
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  year: 2026,
+  quarter: 4,
+  taxRegime: "usn_6",
+  includeDeclarationDraft: true
+});
+assert.ok(finTaxScreen.declarationExport.readableSummary.includes("ЧЕРНОВИК КВАРТАЛЬНОЙ ДЕКЛАРАЦИИ"));
+
+console.log("Расширенная проверка пройдена: все модули, экраны и 6 ИИ-агентов готовы.");
