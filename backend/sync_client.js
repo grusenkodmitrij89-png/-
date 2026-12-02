@@ -1,72 +1,127 @@
-// Клиент отправки оффлайн-очереди на облачный сервер и приема подтверждений
-// Соединяет локальную очередь устройства (sync_manager.js) с сервером синхронизации
+// Клиент отправки локальной очереди изменений (outbox) на сервер синхронизации
+// Поддерживает Bearer-авторизацию, таймаут запроса и обработку сетевых/HTTP ошибок
 
-import { buildSyncBatch, applySyncServerResponse } from "../mobile/db/sync_manager.js";
+function buildAuthHeaders(authToken) {
+  const headers = {
+    "Content-Type": "application/json"
+  };
+
+  if (authToken && String(authToken).trim().length > 0) {
+    headers.Authorization = `Bearer ${String(authToken).trim()}`;
+  }
+
+  return headers;
+}
+
+async function postJsonWithTimeout(url, payload, { authToken = "", timeoutMs = 15000, fetchImpl = fetch } = {}) {
+  if (!url || typeof url !== "string") {
+    throw new Error("Не указан корректный URL эндпоинта синхронизации.");
+  }
+
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: buildAuthHeaders(authToken),
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+
+    let bodyData = null;
+    try {
+      bodyData = await response.json();
+    } catch {
+      bodyData = null;
+    }
+
+    if (!response.ok) {
+      const serverMsg = bodyData && (bodyData.error || bodyData.message)
+        ? String(bodyData.error || bodyData.message)
+        : `HTTP ${response.status} ${response.statusText || ""}`.trim();
+      const err = new Error(`Ошибка сервера синхронизации (${response.status}): ${serverMsg}`);
+      err.status = response.status;
+      err.responseData = bodyData;
+      throw err;
+    }
+
+    return bodyData || {};
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      const timeoutErr = new Error(`Превышено время ожидания ответа от сервера (${timeoutMs} мс).`);
+      timeoutErr.code = "SYNC_TIMEOUT";
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
+}
 
 /**
- * Отправляет очередную порцию изменений из локальной очереди на сервер
- * и возвращает очищенную/обновленную очередь для сохранения в локальной базе
+ * Отправляет элементы очереди outbox на сервер и возвращает обновленную очередь
  */
 export async function flushOfflineOutbox({
   outboxRows = [],
   endpointUrl,
-  authToken = null,
+  authToken = "",
+  timeoutMs = 15000,
   batchSize = 50,
-  timeoutMs = 10000,
-  fetchImpl = globalThis.fetch
+  fetchImpl = fetch
 }) {
-  if (!endpointUrl || typeof endpointUrl !== "string") {
-    throw new Error("Не указан адрес сервера синхронизации (endpointUrl).");
-  }
-  if (typeof fetchImpl !== "function") {
-    throw new Error("Сетевой клиент fetch недоступен в текущем окружении.");
-  }
-
-  const batch = buildSyncBatch(outboxRows, batchSize);
-  if (batch.items.length === 0) {
+  const queue = Array.isArray(outboxRows) ? [...outboxRows] : [];
+  if (queue.length === 0) {
     return {
-      skipped: true,
-      reason: "empty_outbox",
-      batchId: null,
+      ok: true,
       processedIds: [],
-      remainingOutbox: outboxRows || [],
-      serverCursor: null
+      remainingOutbox: [],
+      nextCursor: null
     };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const processedIds = [];
+  let latestCursor = null;
 
-  try {
-    const headers = {
-      "Content-Type": "application/json"
-    };
-    if (authToken) {
-      headers.Authorization = `Bearer ${authToken}`;
+  for (let i = 0; i < queue.length; i += batchSize) {
+    const batch = queue.slice(i, i + batchSize);
+    const itemsPayload = batch.map((row) => ({
+      outboxId: row.outboxId || row.id,
+      entityTable: row.entityTable || row.entity_table,
+      entityId: row.entityId || row.entity_id,
+      operation: row.operation,
+      delta: row.delta,
+      createdAt: row.createdAt || row.created_at
+    }));
+
+    const data = await postJsonWithTimeout(
+      endpointUrl,
+      { items: itemsPayload },
+      { authToken, timeoutMs, fetchImpl }
+    );
+
+    const syncedIds = Array.isArray(data.syncedOutboxIds)
+      ? data.syncedOutboxIds
+      : itemsPayload.map((x) => x.outboxId);
+
+    for (const id of syncedIds) {
+      if (id && !processedIds.includes(id)) {
+        processedIds.push(id);
+      }
     }
 
-    const response = await fetchImpl(endpointUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(batch),
-      signal: controller.signal
-    });
-
-    if (!response.ok) {
-      throw new Error(`Сервер синхронизации вернул статус ${response.status}`);
+    if (data.nextCursor !== undefined && data.nextCursor !== null) {
+      latestCursor = data.nextCursor;
     }
-
-    const serverResult = await response.json();
-    const applied = applySyncServerResponse(outboxRows, serverResult);
-
-    return {
-      skipped: false,
-      batchId: batch.batchId,
-      processedIds: applied.processedIds,
-      remainingOutbox: applied.remainingOutbox,
-      serverCursor: applied.serverCursor
-    };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const processedSet = new Set(processedIds);
+  const remainingOutbox = queue.filter((row) => !processedSet.has(row.outboxId || row.id));
+
+  return {
+    ok: true,
+    processedIds,
+    remainingOutbox,
+    nextCursor: latestCursor
+  };
 }
