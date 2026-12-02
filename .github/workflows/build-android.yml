@@ -32,6 +32,7 @@ jobs:
           node --check mobile/agents/agent_router.js
           node --check mobile/agents/command_parser.js
           node --check mobile/agents/proposal_executor.js
+          node --check mobile/agents/agent_actions_hub.js
           node --check mobile/agents/project_status.js
           node --check mobile/tax_engine/tax_calculator.js
           node --check mobile/tax_engine/tax_validator.js
