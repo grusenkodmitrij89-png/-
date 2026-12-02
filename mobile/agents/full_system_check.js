@@ -262,7 +262,7 @@ assert.equal(inboundMerge.summary.keptLocal, 1);
 assert.equal(inboundMerge.summary.inserted, 1);
 assert.equal(inboundMerge.serverCursor, 1500);
 
-// 10. Проверка клиента облачной отправки, цикла синхронизации и retry при 5xx/таймаутах
+// 10. Проверка клиента облачной отправки, цикла синхронизации, retry и ошибки 401
 async function runAsyncChecks() {
   const flushResult = await flushOfflineOutbox({
     outboxRows: [outboxSample],
@@ -344,10 +344,13 @@ async function runAsyncChecks() {
   assert.equal(cycleResult.pullSummary.inserted, 1);
   assert.equal(cycleResult.cursor, 250);
 
-  console.log("Расширенная проверка пройдена: все модули, экраны, синхронизация, резервные копии и 6 ИИ-агентов готовы.");
-}
-
-runAsyncChecks().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+  let authFailAttempts = 0;
+  const unauthResult = await runFullSyncCycle({
+    outboxRows: [outboxSample],
+    localStore: { tasks: [taskDone.task] },
+    cursor: 250,
+    pushEndpointUrl: "https://example.local/api/sync/push",
+    pullEndpointUrl: "https://example.local/api/sync/pull",
+    authToken: "expired_token",
+    maxRetries: 2,
+    baseRetry
