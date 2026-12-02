@@ -57,6 +57,7 @@ export const PROJECT_MODULES_MAP = [
       "backend/full_sync_cycle.js",
       "mobile/agents/test_runner.js",
       "mobile/agents/full_system_check.js",
+      "mobile/agents/release_readiness.js",
       ".github/workflows/build-android.yml"
     ]
   }
