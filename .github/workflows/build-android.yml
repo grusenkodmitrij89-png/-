@@ -28,6 +28,7 @@ jobs:
           node --check mobile/db/tasks_manager.js
           node --check mobile/db/counterparties_manager.js
           node --check mobile/db/archive_manager.js
+          node --check mobile/db/restore_manager.js
           node --check mobile/agents/agent_router.js
           node --check mobile/agents/command_parser.js
           node --check mobile/agents/proposal_executor.js
