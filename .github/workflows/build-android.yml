@@ -31,9 +31,10 @@ jobs:
 
       - name: Подготовить Android SDK и принять лицензии
         run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/licenses"
-          SDKMANAGER=$(find /usr/local/lib/android/sdk -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          mkdir -p "$ANDROID_HOME/licenses"
+          SDKMANAGER=$(command -v sdkmanager || find /usr/local/lib/android/sdk -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
           if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
             curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
             unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
             mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
@@ -75,4 +76,48 @@ jobs:
           node --check mobile/screens/operations_stock_agents_screen.js
           node --check mobile/screens/executive_summary.js
           node --check mobile/screens/global_search.js
-          node --check backend/routes/sync_and_agents.
+          node --check backend/routes/sync_and_agents.js
+          node --check backend/sync_client.js
+          node --check backend/inbound_sync.js
+          node --check backend/full_sync_cycle.js
+          node --check backend/sync_runner.js
+          node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json', 'utf8')); console.log('agents.json в порядке');"
+          node mobile/agents/test_runner.js
+          node mobile/agents/full_system_check.js
+
+      - name: Подготовить отчет проверки
+        run: |
+          mkdir -p build_artifacts
+          if [ -f RELEASE_GUIDE.md ]; then
+            cp RELEASE_GUIDE.md build_artifacts/RELEASE_GUIDE.md
+          else
+            echo "RELEASE_GUIDE.md отсутствует в корне репозитория" > build_artifacts/RELEASE_GUIDE.md
+          fi
+          echo "Все автотесты и проверки пройдены успешно: $(date -u)" > build_artifacts/build_report.txt
+          node -e "import('./mobile/agents/project_status.js').then(m => { console.log(JSON.stringify(m.getProjectReadinessReport(), null, 2)); })" > build_artifacts/project_status.json
+          node -e "import('./mobile/agents/release_readiness.js').then(m => { console.log(m.evaluateReleaseReadiness().readableReport); })" > build_artifacts/release_readiness.txt
+
+      - name: Подготовить www/ и собрать pocket-coo-debug.apk
+        run: |
+          mkdir -p www/mobile www/backend
+          cp -r mobile/* www/mobile/
+          cp -r backend/* www/backend/
+
+          if [ ! -f android/gradlew ]; then
+            npx cap add android
+          else
+            npx cap copy android
+          fi
+
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk build_artifacts/pocket-coo-debug.apk
+          ls -lh build_artifacts
+
+      - name: Сохранить артефакты и APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-artifacts
+          path: build_artifacts/
