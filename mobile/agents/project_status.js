@@ -22,6 +22,7 @@ export const PROJECT_MODULES_MAP = [
       "mobile/agents/agent_router.js",
       "mobile/agents/command_parser.js",
       "mobile/agents/proposal_executor.js",
+      "mobile/agents/agent_actions_hub.js",
       "backend/prompts_tools/agents.json"
     ]
   },
