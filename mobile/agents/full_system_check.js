@@ -9,6 +9,7 @@ import { createCounterparty, findCounterparties } from "../db/counterparties_man
 import { createOutboxItem } from "../db/sync_manager.js";
 import { selectPrunableDeletedRecords, buildLocalBackupSnapshot, validateBackupSnapshot } from "../db/archive_manager.js";
 import { flushOfflineOutbox } from "../../backend/sync_client.js";
+import { applyInboundSyncChanges } from "../../backend/inbound_sync.js";
 import { parseBusinessCommand } from "./command_parser.js";
 import { approveAgentProposal, rejectAgentProposal } from "./proposal_executor.js";
 import { buildAgentProposal, AGENT_NAMES } from "./agent_router.js";
@@ -185,7 +186,26 @@ const backupSnapshot = buildLocalBackupSnapshot({
 const backupCheck = validateBackupSnapshot(backupSnapshot);
 assert.equal(backupCheck.valid, true);
 
-// 8. Проверка клиента облачной отправки с mock fetch
+// 8. Слияние входящих серверных изменений с защитой свежих локальных правок
+const inboundMerge = applyInboundSyncChanges({
+  localStore: {
+    tasks: [
+      { id: "t_local_newer", title: "Локальная правка", status: "done", sync_status: "pending", updated_at: 5000 }
+    ]
+  },
+  changes: {
+    tasks: [
+      { id: "t_local_newer", title: "Старая версия с сервера", status: "open", updated_at: 2000 },
+      { id: "t_from_server", title: "Новая задача с сервера", status: "open", updated_at: 6000 }
+    ]
+  },
+  nextCursor: 1500
+});
+assert.equal(inboundMerge.summary.keptLocal, 1);
+assert.equal(inboundMerge.summary.inserted, 1);
+assert.equal(inboundMerge.serverCursor, 1500);
+
+// 9. Проверка клиента облачной отправки с mock fetch
 async function runAsyncChecks() {
   const flushResult = await flushOfflineOutbox({
     outboxRows: [outboxSample],
