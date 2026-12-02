@@ -8,6 +8,7 @@ import { createBusinessTask, setTaskStatus, evaluateShiftTasks } from "../db/tas
 import { createCounterparty, findCounterparties } from "../db/counterparties_manager.js";
 import { createOutboxItem } from "../db/sync_manager.js";
 import { selectPrunableDeletedRecords, buildLocalBackupSnapshot, validateBackupSnapshot } from "../db/archive_manager.js";
+import { restoreFromBackupSnapshot } from "../db/restore_manager.js";
 import { flushOfflineOutbox } from "../../backend/sync_client.js";
 import { applyInboundSyncChanges } from "../../backend/inbound_sync.js";
 import { runFullSyncCycle } from "../../backend/full_sync_cycle.js";
@@ -78,4 +79,61 @@ assert.equal(validation.canBuildDraft, true);
 assert.equal(validation.errorCount, 0);
 
 // 4. Заказы, доставки и задачи смены
-const orderRes
+const orderRes = createBusinessOrder({
+  id: "ord_1",
+  orderType: "delivery",
+  status: "confirmed",
+  deliveryAddress: "ул. Садовая, 12",
+  deliveryZone: "Центр",
+  scheduledAt: 2000,
+  items: [{ titleSnapshot: "Кофе зерновой 1 кг", qty: 2, unitPrice: 900 }]
+});
+const orderDone = updateOrderState(orderRes.order, { status: "completed", paidAmountDelta: 1800 });
+assert.equal(orderDone.order.paid_amount, 1800);
+
+const routeSheet = buildDeliveryRouteSheet([orderRes.order]);
+assert.equal(routeSheet.totalStops, 1);
+
+const taskRes = createBusinessTask({ id: "t_1", title: "Проверить витрину", dueAt: 100 });
+const shiftEval = evaluateShiftTasks([taskRes.task], 500);
+assert.equal(shiftEval.summary.overdueCount, 1);
+const taskDone = setTaskStatus(shiftEval.tasks[0], "done");
+assert.equal(taskDone.task.status, "done");
+
+// 5. Разбор команды и подтверждение предложения агента
+const parsedTax = parseBusinessCommand("Сформируй декларацию за 4 квартал 2026 года");
+assert.equal(parsedTax.agentName, AGENT_NAMES.TAX);
+assert.equal(parsedTax.extracted.quarter, 4);
+assert.equal(parsedTax.extracted.year, 2026);
+
+const prop = buildAgentProposal({
+  agentName: AGENT_NAMES.TAX,
+  title: "Декларация 4 квартал",
+  summary: "Готов черновик",
+  actionType: "generate_quarterly_declaration",
+  payload: { quarter: 4 }
+});
+const approved = approveAgentProposal(prop);
+assert.equal(approved.proposal.status, "executed");
+const rejected = rejectAgentProposal(prop, "Перепроверить чеки");
+assert.equal(rejected.proposal.status, "rejected");
+
+// 6. Экраны, режимы бизнеса и управленческая сводка
+const modeCfg = getBusinessModeConfig(BUSINESS_MODES.RETAIL_STOCK);
+assert.equal(modeCfg.primaryScreen, "Склад");
+
+const stockScreen = buildStockScreenState([afterSale.item]);
+assert.equal(stockScreen.lowStockCount, 1);
+
+const opsScreen = buildOperationsScreenState({ orders: [orderRes.order], tasks: [taskDone.task], nowMs: 600 });
+assert.equal(opsScreen.ordersCount, 1);
+
+const agentsScreen = buildAgentsScreenState([approved.proposal]);
+assert.equal(agentsScreen.agents.length, 6);
+
+const finTaxScreen = buildFinanceAndTaxScreenState({
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  year: 2026,
+  quarter: 4,
+  taxRegime: "usn
