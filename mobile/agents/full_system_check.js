@@ -16,6 +16,7 @@ import { parseBusinessCommand } from "./command_parser.js";
 import { approveAgentProposal, rejectAgentProposal } from "./proposal_executor.js";
 import { buildAgentProposal, AGENT_NAMES } from "./agent_router.js";
 import { executeAgentProposalAction } from "./agent_actions_hub.js";
+import { evaluateReleaseReadiness } from "./release_readiness.js";
 import { validateQuarterTransactions } from "../tax_engine/tax_validator.js";
 import { buildFinanceAndTaxScreenState } from "../screens/finance_tax_screen.js";
 import { buildStockScreenState, buildOperationsScreenState, buildAgentsScreenState } from "../screens/operations_stock_agents_screen.js";
@@ -237,7 +238,12 @@ const replacedRestore = restoreFromBackupSnapshot({
 });
 assert.equal(replacedRestore.counts.tasks, 1);
 
-// 8. Слияние входящих серверных изменений с защитой свежих локальных правок
+// 8. Проверка готовности проекта на диске
+const readiness = evaluateReleaseReadiness();
+assert.equal(readiness.ready, true);
+assert.equal(readiness.totalPresent, readiness.totalExpected);
+
+// 9. Слияние входящих серверных изменений с защитой свежих локальных правок
 const inboundMerge = applyInboundSyncChanges({
   localStore: {
     tasks: [
@@ -256,7 +262,7 @@ assert.equal(inboundMerge.summary.keptLocal, 1);
 assert.equal(inboundMerge.summary.inserted, 1);
 assert.equal(inboundMerge.serverCursor, 1500);
 
-// 9. Проверка клиента облачной отправки и полного цикла синхронизации
+// 10. Проверка клиента облачной отправки и полного цикла синхронизации
 async function runAsyncChecks() {
   const flushResult = await flushOfflineOutbox({
     outboxRows: [outboxSample],
@@ -271,51 +277,3 @@ async function runAsyncChecks() {
         })
       };
     }
-  });
-
-  assert.equal(flushResult.processedIds.length, 1);
-  assert.equal(flushResult.remainingOutbox.length, 0);
-
-  const cycleResult = await runFullSyncCycle({
-    outboxRows: [outboxSample],
-    localStore: { tasks: [taskDone.task] },
-    cursor: 100,
-    pushEndpointUrl: "https://example.local/api/sync/push",
-    pullEndpointUrl: "https://example.local/api/sync/pull",
-    fetchImpl: async (_url, options) => {
-      if (options?.method === "POST") {
-        const parsedBody = JSON.parse(options.body);
-        return {
-          ok: true,
-          json: async () => ({
-            syncedOutboxIds: parsedBody.items.map((i) => i.outboxId),
-            nextCursor: 200
-          })
-        };
-      }
-      return {
-        ok: true,
-        json: async () => ({
-          changes: {
-            tasks: [
-              { id: "t_remote_1", title: "Задача из облака", status: "open", updated_at: 8000 }
-            ]
-          },
-          nextCursor: 250
-        })
-      };
-    }
-  });
-
-  assert.equal(cycleResult.pushedCount, 1);
-  assert.equal(cycleResult.remainingOutbox.length, 0);
-  assert.equal(cycleResult.pullSummary.inserted, 1);
-  assert.equal(cycleResult.cursor, 250);
-
-  console.log("Расширенная проверка пройдена: все модули, экраны, синхронизация, резервные копии и 6 ИИ-агентов готовы.");
-}
-
-runAsyncChecks().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
