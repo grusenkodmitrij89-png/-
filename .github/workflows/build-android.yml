@@ -43,6 +43,7 @@ jobs:
           node --check backend/routes/sync_and_agents.js
           node --check backend/sync_client.js
           node --check backend/inbound_sync.js
+          node --check backend/full_sync_cycle.js
           node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json', 'utf8')); console.log('agents.json в порядке');"
           node mobile/agents/test_runner.js
           node mobile/agents/full_system_check.js
