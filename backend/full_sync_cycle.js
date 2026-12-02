@@ -1,6 +1,6 @@
 // Полный цикл оффлайн-синхронизации:
-// 1) отправляет локальную очередь outbox на сервер с Bearer-токеном
-// 2) забирает входящие изменения с сервера по cursor и объединяет их с локальным состоянием
+// 1) отправляет локальную очередь outbox на сервер с Bearer-токеном и retry при 5xx/таймаутах
+// 2) забирает входящие изменения с сервера по cursor с retry и объединяет их с локальным состоянием
 
 import { flushOfflineOutbox } from "./sync_client.js";
 import { applyInboundSyncChanges } from "./inbound_sync.js";
@@ -17,7 +17,25 @@ function buildAuthHeaders(authToken) {
   return headers;
 }
 
-async function fetchInboundChanges({ pullEndpointUrl, cursor, authToken, timeoutMs, fetchImpl }) {
+function isRetryablePullError(err) {
+  if (!err) return false;
+  if (err.code === "SYNC_PULL_TIMEOUT" || err.name === "AbortError") return true;
+  if (typeof err.status === "number" && err.status >= 500 && err.status <= 599) return true;
+  if (err.status === undefined && err.name !== "SyntaxError") return true;
+  return false;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeBackoffDelay(attemptIndex, baseDelayMs = 300) {
+  const exp = baseDelayMs * Math.pow(2, attemptIndex);
+  const jitter = Math.floor(Math.random() * Math.min(100, baseDelayMs));
+  return exp + jitter;
+}
+
+async function fetchInboundChangesOnce({ pullEndpointUrl, cursor, authToken, timeoutMs, fetchImpl }) {
   if (!pullEndpointUrl || typeof pullEndpointUrl !== "string") {
     throw new Error("Не указан корректный URL pull-эндпоинта синхронизации.");
   }
@@ -65,8 +83,33 @@ async function fetchInboundChanges({ pullEndpointUrl, cursor, authToken, timeout
   }
 }
 
+async function fetchInboundChangesWithRetry({
+  pullEndpointUrl,
+  cursor,
+  authToken = "",
+  timeoutMs = 15000,
+  maxRetries = 2,
+  baseRetryDelayMs = 300,
+  fetchImpl = fetch
+}) {
+  let attempt = 0;
+
+  while (true) {
+    try {
+      return await fetchInboundChangesOnce({ pullEndpointUrl, cursor, authToken, timeoutMs, fetchImpl });
+    } catch (err) {
+      if (attempt >= maxRetries || !isRetryablePullError(err)) {
+        throw err;
+      }
+      const delay = computeBackoffDelay(attempt, baseRetryDelayMs);
+      attempt += 1;
+      await sleepMs(delay);
+    }
+  }
+}
+
 /**
- * Выполняет полный цикл push + pull синхронизации с обработкой ошибок сети
+ * Выполняет полный цикл push + pull синхронизации с retry при 5xx/таймаутах и обработкой ошибок сети
  */
 export async function runFullSyncCycle({
   outboxRows = [],
@@ -77,6 +120,8 @@ export async function runFullSyncCycle({
   authToken = "",
   timeoutMs = 15000,
   batchSize = 50,
+  maxRetries = 2,
+  baseRetryDelayMs = 300,
   fetchImpl = fetch
 }) {
   const safeOutbox = Array.isArray(outboxRows) ? [...outboxRows] : [];
@@ -88,6 +133,8 @@ export async function runFullSyncCycle({
       authToken,
       timeoutMs,
       batchSize,
+      maxRetries,
+      baseRetryDelayMs,
       fetchImpl
     });
 
@@ -95,11 +142,13 @@ export async function runFullSyncCycle({
       ? flushRes.nextCursor
       : cursor;
 
-    const pullData = await fetchInboundChanges({
+    const pullData = await fetchInboundChangesWithRetry({
       pullEndpointUrl,
       cursor: effectiveCursor,
       authToken,
       timeoutMs,
+      maxRetries,
+      baseRetryDelayMs,
       fetchImpl
     });
 
