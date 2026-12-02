@@ -50,6 +50,8 @@ export const PROJECT_MODULES_MAP = [
     files: [
       "backend/routes/sync_and_agents.js",
       "backend/sync_client.js",
+      "backend/inbound_sync.js",
+      "backend/full_sync_cycle.js",
       "mobile/agents/test_runner.js",
       "mobile/agents/full_system_check.js",
       ".github/workflows/build-android.yml"
