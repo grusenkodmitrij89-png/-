@@ -36,13 +36,14 @@ export const PROJECT_MODULES_MAP = [
   },
   {
     key: "screens_and_modes",
-    title: "Экраны, режимы бизнеса и управленческая сводка",
+    title: "Экраны, режимы бизнеса, поиск и управленческая сводка",
     files: [
       "mobile/screens/app_state_demo.js",
       "mobile/screens/business_modes.js",
       "mobile/screens/finance_tax_screen.js",
       "mobile/screens/operations_stock_agents_screen.js",
-      "mobile/screens/executive_summary.js"
+      "mobile/screens/executive_summary.js",
+      "mobile/screens/global_search.js"
     ]
   },
   {
@@ -71,4 +72,12 @@ export function getProjectReadinessReport() {
     files: section.files
   }));
 
-  const
+  const totalFiles = sections.reduce((sum, s) => sum + s.filesCount, 0);
+
+  return {
+    projectName: "Pocket COO (Local-First + 6 AI Agents)",
+    sectionsCount: sections.length,
+    totalFiles,
+    sections
+  };
+}
