@@ -15,6 +15,7 @@ import { runFullSyncCycle } from "../../backend/full_sync_cycle.js";
 import { parseBusinessCommand } from "./command_parser.js";
 import { approveAgentProposal, rejectAgentProposal } from "./proposal_executor.js";
 import { buildAgentProposal, AGENT_NAMES } from "./agent_router.js";
+import { executeAgentProposalAction } from "./agent_actions_hub.js";
 import { validateQuarterTransactions } from "../tax_engine/tax_validator.js";
 import { buildFinanceAndTaxScreenState } from "../screens/finance_tax_screen.js";
 import { buildStockScreenState, buildOperationsScreenState, buildAgentsScreenState } from "../screens/operations_stock_agents_screen.js";
@@ -101,7 +102,7 @@ assert.equal(shiftEval.summary.overdueCount, 1);
 const taskDone = setTaskStatus(shiftEval.tasks[0], "done");
 assert.equal(taskDone.task.status, "done");
 
-// 5. Разбор команды и подтверждение предложения агента
+// 5. Разбор команды, подтверждение и исполнение предложений агентов
 const parsedTax = parseBusinessCommand("Сформируй декларацию за 4 квартал 2026 года");
 assert.equal(parsedTax.agentName, AGENT_NAMES.TAX);
 assert.equal(parsedTax.extracted.quarter, 4);
@@ -112,12 +113,34 @@ const prop = buildAgentProposal({
   title: "Декларация 4 квартал",
   summary: "Готов черновик",
   actionType: "generate_quarterly_declaration",
-  payload: { quarter: 4 }
+  payload: { year: 2026, quarter: 4 }
 });
 const approved = approveAgentProposal(prop);
 assert.equal(approved.proposal.status, "executed");
 const rejected = rejectAgentProposal(prop, "Перепроверить чеки");
 assert.equal(rejected.proposal.status, "rejected");
+
+const stockProp = buildAgentProposal({
+  agentName: AGENT_NAMES.STOCK,
+  title: "Приемка кофе",
+  summary: "Принять 5 шт.",
+  actionType: "receive_stock",
+  payload: { itemId: "item_1", qty: 5, unitCost: 650 }
+});
+const hubStockExec = executeAgentProposalAction({
+  proposal: stockProp,
+  store: { items: [afterSale.item], outbox: [] }
+});
+assert.equal(hubStockExec.ok, true);
+assert.equal(hubStockExec.store.items[0].stock_qty, 8);
+assert.equal(hubStockExec.store.outbox.length, 1);
+
+const hubTaxExec = executeAgentProposalAction({
+  proposal: prop,
+  store: { transactions: [txIncome.transaction, txExpense.transaction] }
+});
+assert.equal(hubTaxExec.ok, true);
+assert.ok(hubTaxExec.artifact.readableSummary.includes("ЧЕРНОВИК КВАРТАЛЬНОЙ ДЕКЛАРАЦИИ"));
 
 // 6. Экраны, режимы бизнеса, быстрый поиск и управленческая сводка
 const modeCfg = getBusinessModeConfig(BUSINESS_MODES.RETAIL_STOCK);
@@ -160,4 +183,139 @@ const outboxSample = createOutboxItem({
 
 const summary = buildExecutiveSummary({
   modeConfig: modeCfg,
-  transactions: [txIncome.transaction,
+  transactions: [txIncome.transaction, txExpense.transaction],
+  counterparties: [cpUpdated.counterparty],
+  items: [afterSale.item],
+  orders: [orderRes.order],
+  tasks: [taskDone.task],
+  proposals: [approved.proposal],
+  outbox: [outboxSample],
+  year: 2026,
+  quarter: 4,
+  nowMs: 600
+});
+assert.ok(summary.readableReport.includes("СВОДКА ПО БИЗНЕСУ"));
+
+// 7. Архивация, резервная копия и восстановление локальных данных
+const oldDeletedTask = {
+  ...taskDone.task,
+  deleted_at: 1000,
+  sync_status: "synced"
+};
+const prunable = selectPrunableDeletedRecords([oldDeletedTask], {
+  retentionDays: 30,
+  nowMs: 1000 + 31 * 24 * 60 * 60 * 1000
+});
+assert.equal(prunable.length, 1);
+
+const backupSnapshot = buildLocalBackupSnapshot({
+  businessMode: BUSINESS_MODES.RETAIL_STOCK,
+  items: [afterSale.item],
+  counterparties: [cpUpdated.counterparty],
+  orders: [orderRes.order],
+  transactions: [txIncome.transaction, txExpense.transaction],
+  tasks: [taskDone.task],
+  proposals: [approved.proposal],
+  outbox: [outboxSample]
+});
+const backupCheck = validateBackupSnapshot(backupSnapshot);
+assert.equal(backupCheck.valid, true);
+
+const mergedRestore = restoreFromBackupSnapshot({
+  snapshot: backupSnapshot,
+  currentStore: {
+    tasks: [{ ...taskDone.task, title: "Более свежая задача", updated_at: Date.now() + 999999 }]
+  },
+  mode: "merge"
+});
+assert.equal(mergedRestore.store.tasks[0].title, "Более свежая задача");
+
+const replacedRestore = restoreFromBackupSnapshot({
+  snapshot: backupSnapshot,
+  currentStore: { tasks: [] },
+  mode: "replace"
+});
+assert.equal(replacedRestore.counts.tasks, 1);
+
+// 8. Слияние входящих серверных изменений с защитой свежих локальных правок
+const inboundMerge = applyInboundSyncChanges({
+  localStore: {
+    tasks: [
+      { id: "t_local_newer", title: "Локальная правка", status: "done", sync_status: "pending", updated_at: 5000 }
+    ]
+  },
+  changes: {
+    tasks: [
+      { id: "t_local_newer", title: "Старая версия с сервера", status: "open", updated_at: 2000 },
+      { id: "t_from_server", title: "Новая задача с сервера", status: "open", updated_at: 6000 }
+    ]
+  },
+  nextCursor: 1500
+});
+assert.equal(inboundMerge.summary.keptLocal, 1);
+assert.equal(inboundMerge.summary.inserted, 1);
+assert.equal(inboundMerge.serverCursor, 1500);
+
+// 9. Проверка клиента облачной отправки и полного цикла синхронизации
+async function runAsyncChecks() {
+  const flushResult = await flushOfflineOutbox({
+    outboxRows: [outboxSample],
+    endpointUrl: "https://example.local/api/sync",
+    fetchImpl: async (_url, options) => {
+      const parsedBody = JSON.parse(options.body);
+      return {
+        ok: true,
+        json: async () => ({
+          syncedOutboxIds: parsedBody.items.map((i) => i.outboxId),
+          nextCursor: 999
+        })
+      };
+    }
+  });
+
+  assert.equal(flushResult.processedIds.length, 1);
+  assert.equal(flushResult.remainingOutbox.length, 0);
+
+  const cycleResult = await runFullSyncCycle({
+    outboxRows: [outboxSample],
+    localStore: { tasks: [taskDone.task] },
+    cursor: 100,
+    pushEndpointUrl: "https://example.local/api/sync/push",
+    pullEndpointUrl: "https://example.local/api/sync/pull",
+    fetchImpl: async (_url, options) => {
+      if (options?.method === "POST") {
+        const parsedBody = JSON.parse(options.body);
+        return {
+          ok: true,
+          json: async () => ({
+            syncedOutboxIds: parsedBody.items.map((i) => i.outboxId),
+            nextCursor: 200
+          })
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          changes: {
+            tasks: [
+              { id: "t_remote_1", title: "Задача из облака", status: "open", updated_at: 8000 }
+            ]
+          },
+          nextCursor: 250
+        })
+      };
+    }
+  });
+
+  assert.equal(cycleResult.pushedCount, 1);
+  assert.equal(cycleResult.remainingOutbox.length, 0);
+  assert.equal(cycleResult.pullSummary.inserted, 1);
+  assert.equal(cycleResult.cursor, 250);
+
+  console.log("Расширенная проверка пройдена: все модули, экраны, синхронизация, резервные копии и 6 ИИ-агентов готовы.");
+}
+
+runAsyncChecks().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
