@@ -19,20 +19,23 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Проверить синтаксис модулей базы, агентов и налогов
+      - name: Проверить синтаксис и прогнать тесты логики
         run: |
           node --check mobile/db/sync_manager.js
           node --check mobile/agents/agent_router.js
           node --check mobile/tax_engine/tax_calculator.js
+          node --check mobile/screens/app_state_demo.js
+          node --check backend/routes/sync_and_agents.js
           node -e "JSON.parse(require('fs').readFileSync('backend/prompts_tools/agents.json', 'utf8')); console.log('agents.json в порядке');"
+          node mobile/agents/test_runner.js
 
-      - name: Подготовить пробный пакет сборки для Android (если проект мобильного клиента уже добавлен)
+      - name: Подготовить отчет сборки для Android
         run: |
           mkdir -p build_artifacts
-          echo "Сборка проверена успешно: $(date -u)" > build_artifacts/build_report.txt
+          echo "Проверка и тесты пройдены успешно: $(date -u)" > build_artifacts/build_report.txt
           ls -la build_artifacts
 
-      - name: Сохранить готовые файлы сборки в артефакты GitHub
+      - name: Сохранить результаты сборки в артефакты GitHub
         uses: actions/upload-artifact@v4
         with:
           name: android-build-artifacts
