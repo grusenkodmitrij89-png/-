@@ -20,6 +20,7 @@ import { buildFinanceAndTaxScreenState } from "../screens/finance_tax_screen.js"
 import { buildStockScreenState, buildOperationsScreenState, buildAgentsScreenState } from "../screens/operations_stock_agents_screen.js";
 import { getBusinessModeConfig, BUSINESS_MODES } from "../screens/business_modes.js";
 import { buildExecutiveSummary } from "../screens/executive_summary.js";
+import { runGlobalBusinessSearch } from "../screens/global_search.js";
 
 // 1. Склад: приемка, списание и поиск позиций на закупку
 const baseItem = {
@@ -118,7 +119,7 @@ assert.equal(approved.proposal.status, "executed");
 const rejected = rejectAgentProposal(prop, "Перепроверить чеки");
 assert.equal(rejected.proposal.status, "rejected");
 
-// 6. Экраны, режимы бизнеса и управленческая сводка
+// 6. Экраны, режимы бизнеса, быстрый поиск и управленческая сводка
 const modeCfg = getBusinessModeConfig(BUSINESS_MODES.RETAIL_STOCK);
 assert.equal(modeCfg.primaryScreen, "Склад");
 
@@ -136,4 +137,27 @@ const finTaxScreen = buildFinanceAndTaxScreenState({
   counterparties: [cpUpdated.counterparty],
   year: 2026,
   quarter: 4,
-  taxRegime: "usn
+  taxRegime: "usn_6",
+  includeDeclarationDraft: true
+});
+assert.ok(finTaxScreen.declarationExport.readableSummary.includes("ЧЕРНОВИК КВАРТАЛЬНОЙ ДЕКЛАРАЦИИ"));
+
+const searchRes = runGlobalBusinessSearch("Кофе", {
+  items: [afterSale.item],
+  counterparties: [cpUpdated.counterparty],
+  orders: [orderRes.order],
+  tasks: [taskDone.task],
+  transactions: [txIncome.transaction, txExpense.transaction]
+});
+assert.equal(searchRes.totalMatches, 2);
+
+const outboxSample = createOutboxItem({
+  entityTable: "tasks",
+  entityId: taskDone.task.id,
+  operation: "update",
+  delta: { status: "done" }
+});
+
+const summary = buildExecutiveSummary({
+  modeConfig: modeCfg,
+  transactions: [txIncome.transaction,
